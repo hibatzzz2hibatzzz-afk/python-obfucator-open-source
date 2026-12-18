@@ -39,6 +39,7 @@ KEEP_NAMES = set()
 USE_GUI = True
 AUTO_SAVE = True
 AUTO_SAVE_NAME = "hasil_obfuscate.py"
+DEVICE_MODE = "auto"   # "auto" | "hp" | "pc"
 
 _STD_B64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 _MAX_DEAD_PER_SCRIPT = 12
@@ -1124,29 +1125,37 @@ def _auto_save(text):
         return None
 
 
+def _detect_device(root):
+    try:
+        sw = root.winfo_screenwidth()
+        sh = root.winfo_screenheight()
+    except Exception:
+        sw, sh = 1280, 800
+    termux = bool(os.environ.get("TERMUX_VERSION")) or "com.termux" in os.environ.get("PREFIX", "") \
+        or shutil.which("termux-clipboard-set") is not None
+    android = os.path.exists("/system/bin/app_process") or os.path.exists("/system/build.prop")
+    small = sw <= 820 or (sh > sw and sw <= 1000)
+    mobile = bool(termux or android or small)
+    return mobile, sw, sh
+
+
 def _run_gui(tk, root, initial_src):
     from tkinter import filedialog
 
-    bg = "#0f172a"; panel = "#1e293b"; fg = "#e2e8f0"; muted = "#94a3b8"
-    accent = "#2563eb"; ok_green = "#059669"
+    BG = "#0b1120"; PANEL = "#151f32"; PANEL2 = "#1c2942"; FG = "#e6edf7"
+    MUTED = "#8ea0bd"; ACCENT = "#3b82f6"; ACCENT2 = "#22d3ee"; OK = "#10b981"
+    WARN = "#f59e0b"; DANGER = "#ef4444"; BORDER = "#2b3b57"
 
-    root.title("Python Obfuscator + Control Flow")
-    root.configure(bg=bg)
-    sw = root.winfo_screenwidth(); sh = root.winfo_screenheight()
-    if sw > 0 and sh > 0 and (sw <= 800 or sh > sw):
-        w = max(240, sw); h = max(320, min(sh - 80, int(sh * 0.88)))
-        root.geometry(f"{w}x{h}+0+0")
+    mobile, sw, sh = _detect_device(root)
+    if DEVICE_MODE == "hp":
+        mode0 = "hp"
+    elif DEVICE_MODE == "pc":
+        mode0 = "pc"
     else:
-        root.geometry("780x720")
-    root.minsize(1, 1)
-    root.resizable(True, True)
-    root.grid_columnconfigure(0, weight=1)
-    root.grid_rowconfigure(0, weight=0)
-    root.grid_rowconfigure(1, weight=1)
-    root.grid_rowconfigure(2, weight=1)
-    root.grid_rowconfigure(3, weight=0)
+        mode0 = "hp" if mobile else "pc"
 
-    state = {"out": "", "after_id": None}
+    state = {"out": "", "src": initial_src or "", "mode": mode0, "after_id": None, "booted": False}
+
     layers_var = tk.IntVar(value=max(1, LAYERS))
     seed_var = tk.StringVar(value="")
     rename_var = tk.BooleanVar(value=RENAME)
@@ -1160,275 +1169,335 @@ def _run_gui(tk, root, initial_src):
     bc_var = tk.BooleanVar(value=USE_BYTECODE)
     keep_var = tk.StringVar(value=",".join(sorted(KEEP_NAMES)))
     status_var = tk.StringVar(value="Siap.")
+    ui = {}
 
-    top = tk.Frame(root, bg=bg, padx=6, pady=6)
-    top.grid(row=0, column=0, sticky="ew")
-    top.grid_columnconfigure(0, weight=1)
-    tk.Label(top, text="Python Obfuscator", bg=bg, fg=fg, anchor="w",
-        font=("TkDefaultFont", 11, "bold")).grid(row=0, column=0, sticky="w")
+    def sizes(mode):
+        if mode == "hp":
+            return dict(base=12, title=16, btn=12, text=12, small=11, badge=11,
+                        btn_pady=14, chk_pady=6, pad=10, opt_cols=2, btn_cols=2,
+                        in_h=6, out_h=8, spin_w=4, entry_w=10, gap=6)
+        return dict(base=10, title=12, btn=10, text=10, small=9, badge=9,
+                    btn_pady=8, chk_pady=2, pad=8, opt_cols=2, btn_cols=3,
+                    in_h=6, out_h=8, spin_w=3, entry_w=8, gap=4)
 
-    opts = tk.Frame(top, bg=bg)
-    opts.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-    opts.grid_columnconfigure(0, weight=1, uniform="opt")
-    opts.grid_columnconfigure(1, weight=1, uniform="opt")
-
-    layers_box = tk.Frame(opts, bg=bg)
-    layers_box.grid(row=0, column=0, sticky="w", pady=(0, 2))
-    tk.Label(layers_box, text="Layers:", bg=bg, fg=muted).pack(side="left")
-    tk.Spinbox(layers_box, from_=1, to=5, width=3, textvariable=layers_var,
-        bg=panel, fg=fg, insertbackground=fg, relief="flat",
-        highlightthickness=1, highlightbackground="#334155").pack(side="left", padx=(4, 0))
-
-    seed_box = tk.Frame(opts, bg=bg)
-    seed_box.grid(row=0, column=1, sticky="w", pady=(0, 2))
-    tk.Label(seed_box, text="Seed:", bg=bg, fg=muted).pack(side="left")
-    tk.Entry(seed_box, width=8, textvariable=seed_var, bg=panel, fg=fg,
-        insertbackground=fg, relief="flat", highlightthickness=1,
-        highlightbackground="#334155").pack(side="left", padx=(4, 0))
-
-    checks = [
-        ("Rename", rename_var, 1, 0), ("Strings+", str_var, 1, 1),
-        ("Ints (MBA)", int_var, 2, 0), ("Dead Code", dead_var, 2, 1),
-        ("Control Flow", cf_var, 3, 0), ("Anti-Tamper", tamper_var, 3, 1),
-        ("Anti-Debug", debug_var, 4, 0), ("Bytecode", bc_var, 4, 1),
-        ("Poly Layer", poly_var, 5, 0),
-    ]
-    for label, var, r, c in checks:
-        tk.Checkbutton(opts, text=label, variable=var, bg=bg, fg=fg,
-            selectcolor=panel, activebackground=bg, activeforeground=fg,
-            highlightthickness=0, bd=0, padx=2, pady=1, anchor="w").grid(row=r, column=c, sticky="w")
-
-    keep_row = tk.Frame(top, bg=bg)
-    keep_row.grid(row=2, column=0, sticky="ew", pady=(4, 0))
-    keep_row.grid_columnconfigure(1, weight=1)
-    tk.Label(keep_row, text="Keep:", bg=bg, fg=muted).grid(row=0, column=0, sticky="w")
-    tk.Entry(keep_row, width=1, textvariable=keep_var, bg=panel, fg=fg,
-        insertbackground=fg, relief="flat", highlightthickness=1,
-        highlightbackground="#334155").grid(row=0, column=1, sticky="ew", padx=(6, 0))
-
-    in_sec = tk.Frame(root, bg=bg, padx=6)
-    in_sec.grid(row=1, column=0, sticky="nsew", pady=(2, 4))
-    in_sec.grid_columnconfigure(0, weight=1)
-    in_sec.grid_rowconfigure(1, weight=1)
-    tk.Label(in_sec, text="Kode Asli", bg=bg, fg=muted, anchor="w").grid(row=0, column=0, sticky="w")
-    in_frame = tk.Frame(in_sec, bg=panel)
-    in_frame.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
-    in_frame.grid_rowconfigure(0, weight=1)
-    in_frame.grid_columnconfigure(0, weight=1)
-    in_vscroll = tk.Scrollbar(in_frame, orient="vertical")
-    in_hscroll = tk.Scrollbar(in_frame, orient="horizontal")
-    in_box = tk.Text(in_frame, width=1, height=6, wrap="none", bg=panel, fg=fg,
-        insertbackground=fg, relief="flat", font=("TkFixedFont", 9),
-        yscrollcommand=in_vscroll.set, xscrollcommand=in_hscroll.set)
-    in_box.tag_configure("err_line", background="#7f1d1d", foreground="#fecaca")
-    in_vscroll.config(command=in_box.yview)
-    in_hscroll.config(command=in_box.xview)
-    in_box.grid(row=0, column=0, sticky="nsew")
-    in_vscroll.grid(row=0, column=1, sticky="ns")
-    in_hscroll.grid(row=1, column=0, sticky="ew")
-
-    out_sec = tk.Frame(root, bg=bg, padx=6)
-    out_sec.grid(row=2, column=0, sticky="nsew", pady=(2, 4))
-    out_sec.grid_columnconfigure(0, weight=1)
-    out_sec.grid_rowconfigure(1, weight=1)
-    tk.Label(out_sec, text="Hasil Obfuscate", bg=bg, fg=muted, anchor="w").grid(row=0, column=0, sticky="w")
-    out_frame = tk.Frame(out_sec, bg=panel)
-    out_frame.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
-    out_frame.grid_rowconfigure(0, weight=1)
-    out_frame.grid_columnconfigure(0, weight=1)
-    out_vscroll = tk.Scrollbar(out_frame, orient="vertical")
-    out_box = tk.Text(out_frame, width=1, height=8, wrap="char", bg=panel, fg="#86efac",
-        insertbackground=fg, relief="flat", font=("TkFixedFont", 9),
-        yscrollcommand=out_vscroll.set, state="disabled")
-    out_vscroll.config(command=out_box.yview)
-    out_box.grid(row=0, column=0, sticky="nsew")
-    out_vscroll.grid(row=0, column=1, sticky="ns")
-
-    bottom = tk.Frame(root, bg=bg, padx=6, pady=6)
-    bottom.grid(row=3, column=0, sticky="ew")
-    bottom.grid_columnconfigure(0, weight=1)
-
-    def set_output(text):
-        out_box.config(state="normal")
-        out_box.delete("1.0", "end")
-        out_box.insert("1.0", text)
-        out_box.config(state="disabled")
-
-    def clear_err_tag():
-        in_box.tag_remove("err_line", "1.0", "end")
-
-    def reset_copy_btn():
-        try:
-            btn_copy.config(text="Copy Hasil", bg=accent)
-        except tk.TclError:
-            pass
-
-    def do_obfuscate():
-        clear_err_tag()
-        src = in_box.get("1.0", "end-1c")
-        if not src.strip():
-            state["out"] = ""
-            set_output("")
-            status_var.set("Kode input masih kosong.")
-            return
-        try:
-            n_layers = max(1, int(layers_var.get()))
-        except (ValueError, tk.TclError):
-            status_var.set("Layers harus angka minimal 1.")
-            return
-        seed_raw = seed_var.get().strip()
-        seed_val = None
-        if seed_raw:
-            try:
-                seed_val = int(seed_raw)
-            except ValueError:
-                seed_val = seed_raw
-        keep = {x.strip() for x in keep_var.get().split(",") if x.strip()}
-        try:
-            res, info = obfuscate_ex(
-                src, layers=n_layers, rename=rename_var.get(), obf_strings=str_var.get(),
-                int_obf=int_var.get(), dead_code=dead_var.get(), control_flow=cf_var.get(),
-                anti_tamper=tamper_var.get(), anti_debug=debug_var.get(),
-                poly_layer=poly_var.get(), use_bytecode=bc_var.get(),
-                keep_names=keep, seed=seed_val,
-            )
-        except SyntaxError as exc:
-            ln = exc.lineno
-            if ln:
-                in_box.tag_add("err_line", f"{ln}.0", f"{ln}.end+1c")
-                in_box.see(f"{ln}.0")
-            status_var.set(f"SyntaxError baris {ln or '?'}: {exc.msg}")
-            return
-        except Exception as exc:
-            status_var.set(f"Gagal: {exc}")
-            return
-        state["out"] = res
-        set_output(res)
-        msg = (f"Selesai ({info['in_bytes']} -> {info['out_bytes']} B, "
-               f"{info['layers']} layer, {info['elapsed_ms']:.1f} ms, cf={info['control_flow']}).")
-        if info["warnings"]:
-            msg += " | Info: " + "; ".join(info["warnings"])
-        saved = _auto_save(res)
-        if saved:
-            msg += f" | Auto-save: {os.path.basename(saved)}"
-        status_var.set(msg)
-
-    def do_paste():
-        try:
-            clip = root.clipboard_get()
-        except tk.TclError:
-            status_var.set("Clipboard kosong atau tidak bisa dibaca.")
-            return
-        in_box.delete("1.0", "end")
-        in_box.insert("1.0", clip)
-        do_obfuscate()
-
-    def do_copy():
-        if not state["out"]:
-            status_var.set("Belum ada hasil untuk di-copy.")
-            return
-        copied = False
-        try:
-            root.clipboard_clear()
-            root.clipboard_append(state["out"])
-            root.update()
-            copied = True
-        except tk.TclError:
-            pass
-        if shutil.which("termux-clipboard-set"):
-            ok, _ = _sys_copy(state["out"])
-            copied = copied or ok
-        elif not copied:
-            copied, _ = _sys_copy(state["out"])
-        if copied:
-            btn_copy.config(text="Tersalin!", bg=ok_green)
-            status_var.set(f"Berhasil di-copy ({len(state['out'].encode('utf-8'))} B).")
-            if state["after_id"]:
-                try:
-                    root.after_cancel(state["after_id"])
-                except tk.TclError:
-                    pass
-            state["after_id"] = root.after(1500, reset_copy_btn)
+    def build():
+        mode = state["mode"]; S = sizes(mode)
+        for w in root.winfo_children():
+            w.destroy()
+        root.title("Python Obfuscator")
+        root.configure(bg=BG)
+        if mode == "hp":
+            root.geometry(f"{max(320, sw)}x{max(480, sh)}+0+0")
         else:
-            status_var.set("Gagal copy otomatis — select teks hasil secara manual.")
+            w, h = 880, 800
+            x = max(0, (sw - w) // 2); y = max(0, (sh - h) // 2)
+            root.geometry(f"{w}x{h}+{x}+{y}")
+        root.minsize(320, 480)
+        root.resizable(True, True)
+        root.grid_columnconfigure(0, weight=1)
+        root.grid_rowconfigure(0, weight=0)
+        root.grid_rowconfigure(1, weight=1)
+        root.grid_rowconfigure(2, weight=1)
+        root.grid_rowconfigure(3, weight=0)
 
-    def do_open_file():
-        try:
-            path = filedialog.askopenfilename(title="Pilih file Python",
-                filetypes=[("Python files", "*.py"), ("All files", "*.*")])
-            if not path:
+        # ---- top bar ----
+        top = tk.Frame(root, bg=BG, padx=S["pad"], pady=S["pad"])
+        top.grid(row=0, column=0, sticky="ew")
+        top.grid_columnconfigure(0, weight=1)
+        head = tk.Frame(top, bg=BG)
+        head.grid(row=0, column=0, sticky="ew")
+        head.grid_columnconfigure(0, weight=1)
+        tk.Label(head, text="Python Obfuscator", bg=BG, fg=FG, anchor="w",
+                 font=("TkDefaultFont", S["title"], "bold")).grid(row=0, column=0, sticky="w")
+        dev = tk.Frame(head, bg=BG)
+        dev.grid(row=0, column=1, sticky="e")
+        badge_txt = "MODE: HP" if mode == "hp" else "MODE: PC"
+        badge_col = ACCENT2 if mode == "hp" else ACCENT
+        tk.Label(dev, text=badge_txt, bg=PANEL2, fg=badge_col, padx=8, pady=3,
+                 font=("TkDefaultFont", S["badge"], "bold")).pack(side="left", padx=(0, 6))
+        tk.Button(dev, text=("Ganti ke PC" if mode == "hp" else "Ganti ke HP"),
+                  command=switch_mode, bg=PANEL2, fg=FG, activebackground=BORDER,
+                  activeforeground=FG, font=("TkDefaultFont", S["small"]), relief="flat",
+                  padx=8, pady=3).pack(side="left")
+
+        opts = tk.Frame(top, bg=BG)
+        opts.grid(row=1, column=0, sticky="ew", pady=(S["gap"], 0))
+        for c in range(S["opt_cols"]):
+            opts.grid_columnconfigure(c, weight=1, uniform="opt")
+
+        row0 = tk.Frame(opts, bg=BG)
+        row0.grid(row=0, column=0, columnspan=S["opt_cols"], sticky="ew", pady=(0, S["gap"]))
+        tk.Label(row0, text="Layers:", bg=BG, fg=MUTED, font=("TkDefaultFont", S["base"])).pack(side="left")
+        tk.Spinbox(row0, from_=1, to=5, width=S["spin_w"], textvariable=layers_var,
+                   bg=PANEL, fg=FG, insertbackground=FG, relief="flat",
+                   font=("TkDefaultFont", S["base"]), highlightthickness=1,
+                   highlightbackground=BORDER).pack(side="left", padx=(4, 12))
+        tk.Label(row0, text="Seed:", bg=BG, fg=MUTED, font=("TkDefaultFont", S["base"])).pack(side="left")
+        tk.Entry(row0, width=S["entry_w"], textvariable=seed_var, bg=PANEL, fg=FG,
+                 insertbackground=FG, relief="flat", font=("TkDefaultFont", S["base"]),
+                 highlightthickness=1, highlightbackground=BORDER).pack(side="left", padx=(4, 0))
+
+        checks = [
+            ("Rename", rename_var), ("Strings+", str_var), ("Ints (MBA)", int_var),
+            ("Dead Code", dead_var), ("Control Flow", cf_var), ("Anti-Tamper", tamper_var),
+            ("Anti-Debug", debug_var), ("Bytecode", bc_var), ("Poly Layer", poly_var),
+        ]
+        for i, (label, var) in enumerate(checks):
+            r = 1 + i // S["opt_cols"]; c = i % S["opt_cols"]
+            tk.Checkbutton(opts, text=label, variable=var, bg=BG, fg=FG, selectcolor=PANEL,
+                           activebackground=BG, activeforeground=FG, highlightthickness=0,
+                           bd=0, padx=2, pady=S["chk_pady"], anchor="w",
+                           font=("TkDefaultFont", S["base"])).grid(row=r, column=c, sticky="w")
+
+        keep_row = tk.Frame(top, bg=BG)
+        keep_row.grid(row=2, column=0, sticky="ew", pady=(S["gap"], 0))
+        keep_row.grid_columnconfigure(1, weight=1)
+        tk.Label(keep_row, text="Keep:", bg=BG, fg=MUTED, font=("TkDefaultFont", S["base"])).grid(row=0, column=0, sticky="w")
+        tk.Entry(keep_row, width=1, textvariable=keep_var, bg=PANEL, fg=FG, insertbackground=FG,
+                 relief="flat", font=("TkDefaultFont", S["base"]), highlightthickness=1,
+                 highlightbackground=BORDER).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        # ---- input ----
+        in_sec = tk.Frame(root, bg=BG, padx=S["pad"])
+        in_sec.grid(row=1, column=0, sticky="nsew", pady=(2, S["gap"]))
+        in_sec.grid_columnconfigure(0, weight=1)
+        in_sec.grid_rowconfigure(1, weight=1)
+        tk.Label(in_sec, text="Kode Asli", bg=BG, fg=MUTED, anchor="w",
+                 font=("TkDefaultFont", S["small"])).grid(row=0, column=0, sticky="w")
+        in_frame = tk.Frame(in_sec, bg=PANEL)
+        in_frame.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
+        in_frame.grid_rowconfigure(0, weight=1)
+        in_frame.grid_columnconfigure(0, weight=1)
+        in_v = tk.Scrollbar(in_frame, orient="vertical", bg=PANEL2, troughcolor=PANEL,
+                            activebackground=ACCENT, highlightthickness=0, bd=0)
+        in_h = tk.Scrollbar(in_frame, orient="horizontal", bg=PANEL2, troughcolor=PANEL,
+                            activebackground=ACCENT, highlightthickness=0, bd=0)
+        in_box = tk.Text(in_frame, width=1, height=S["in_h"], wrap="none", bg=PANEL, fg=FG,
+                         insertbackground=ACCENT2, relief="flat", font=("TkFixedFont", S["text"]),
+                         yscrollcommand=in_v.set, xscrollcommand=in_h.set, padx=6, pady=6)
+        in_box.tag_configure("err_line", background="#7f1d1d", foreground="#fecaca")
+        in_v.config(command=in_box.yview); in_h.config(command=in_box.xview)
+        in_box.grid(row=0, column=0, sticky="nsew")
+        in_v.grid(row=0, column=1, sticky="ns")
+        in_h.grid(row=1, column=0, sticky="ew")
+
+        # ---- output ----
+        out_sec = tk.Frame(root, bg=BG, padx=S["pad"])
+        out_sec.grid(row=2, column=0, sticky="nsew", pady=(2, S["gap"]))
+        out_sec.grid_columnconfigure(0, weight=1)
+        out_sec.grid_rowconfigure(1, weight=1)
+        tk.Label(out_sec, text="Hasil Obfuscate", bg=BG, fg=MUTED, anchor="w",
+                 font=("TkDefaultFont", S["small"])).grid(row=0, column=0, sticky="w")
+        out_frame = tk.Frame(out_sec, bg=PANEL)
+        out_frame.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
+        out_frame.grid_rowconfigure(0, weight=1)
+        out_frame.grid_columnconfigure(0, weight=1)
+        out_v = tk.Scrollbar(out_frame, orient="vertical", bg=PANEL2, troughcolor=PANEL,
+                             activebackground=ACCENT, highlightthickness=0, bd=0)
+        out_box = tk.Text(out_frame, width=1, height=S["out_h"], wrap="char", bg=PANEL, fg="#86efac",
+                          insertbackground=FG, relief="flat", font=("TkFixedFont", S["text"]),
+                          yscrollcommand=out_v.set, state="disabled", padx=6, pady=6)
+        out_v.config(command=out_box.yview)
+        out_box.grid(row=0, column=0, sticky="nsew")
+        out_v.grid(row=0, column=1, sticky="ns")
+
+        # ---- bottom ----
+        bottom = tk.Frame(root, bg=BG, padx=S["pad"], pady=S["pad"])
+        bottom.grid(row=3, column=0, sticky="ew")
+        bottom.grid_columnconfigure(0, weight=1)
+
+        def set_output(text):
+            out_box.config(state="normal")
+            out_box.delete("1.0", "end")
+            out_box.insert("1.0", text)
+            out_box.config(state="disabled")
+
+        def clear_err():
+            in_box.tag_remove("err_line", "1.0", "end")
+
+        def reset_copy():
+            try:
+                btn_copy.config(text="Copy Hasil", bg=ACCENT)
+            except tk.TclError:
+                pass
+
+        def do_obfuscate():
+            clear_err()
+            src = in_box.get("1.0", "end-1c")
+            state["src"] = src
+            if not src.strip():
+                state["out"] = ""
+                set_output("")
+                status_var.set("Kode input masih kosong.")
                 return
-            with open(path, "r", encoding="utf-8") as fh:
-                content = fh.read()
-        except Exception as exc:
-            status_var.set(f"Gagal buka file: {exc}")
-            return
-        in_box.delete("1.0", "end")
-        in_box.insert("1.0", content)
-        do_obfuscate()
-
-    def do_save_file():
-        if not state["out"]:
-            status_var.set("Belum ada hasil untuk disimpan.")
-            return
-        try:
-            path = filedialog.asksaveasfilename(title="Simpan hasil obfuscate",
-                defaultextension=".py", filetypes=[("Python files", "*.py"), ("All files", "*.*")])
-            if not path:
+            try:
+                n_layers = max(1, int(layers_var.get()))
+            except (ValueError, tk.TclError):
+                status_var.set("Layers harus angka minimal 1.")
                 return
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(state["out"])
-        except Exception as exc:
-            status_var.set(f"Gagal simpan file: {exc}")
-            return
-        status_var.set(f"Tersimpan ke {path}.")
+            seed_raw = seed_var.get().strip()
+            seed_val = None
+            if seed_raw:
+                try:
+                    seed_val = int(seed_raw)
+                except ValueError:
+                    seed_val = seed_raw
+            keep = {x.strip() for x in keep_var.get().split(",") if x.strip()}
+            try:
+                res, info = obfuscate_ex(
+                    src, layers=n_layers, rename=rename_var.get(), obf_strings=str_var.get(),
+                    int_obf=int_var.get(), dead_code=dead_var.get(), control_flow=cf_var.get(),
+                    anti_tamper=tamper_var.get(), anti_debug=debug_var.get(),
+                    poly_layer=poly_var.get(), use_bytecode=bc_var.get(),
+                    keep_names=keep, seed=seed_val,
+                )
+            except SyntaxError as exc:
+                ln = exc.lineno
+                if ln:
+                    in_box.tag_add("err_line", f"{ln}.0", f"{ln}.end+1c")
+                    in_box.see(f"{ln}.0")
+                status_var.set(f"SyntaxError baris {ln or '?'}: {exc.msg}")
+                return
+            except Exception as exc:
+                status_var.set(f"Gagal: {exc}")
+                return
+            state["out"] = res
+            set_output(res)
+            msg = (f"Selesai ({info['in_bytes']} -> {info['out_bytes']} B, "
+                   f"{info['layers']} layer, {info['elapsed_ms']:.1f} ms, cf={info['control_flow']}).")
+            if info["warnings"]:
+                msg += " | Info: " + "; ".join(info["warnings"])
+            saved = _auto_save(res)
+            if saved:
+                msg += f" | Auto-save: {os.path.basename(saved)}"
+            status_var.set(msg)
 
-    def do_clear():
-        clear_err_tag()
-        in_box.delete("1.0", "end")
-        state["out"] = ""
-        set_output("")
-        status_var.set("Dibersihkan.")
+        def do_paste():
+            try:
+                clip = root.clipboard_get()
+            except tk.TclError:
+                status_var.set("Clipboard kosong atau tidak bisa dibaca.")
+                return
+            in_box.delete("1.0", "end")
+            in_box.insert("1.0", clip)
+            do_obfuscate()
 
-    btn_row = tk.Frame(bottom, bg=bg)
-    btn_row.grid(row=0, column=0, sticky="ew")
-    for col in range(3):
-        btn_row.grid_columnconfigure(col, weight=1, uniform="btn")
+        def do_copy():
+            if not state["out"]:
+                status_var.set("Belum ada hasil untuk di-copy.")
+                return
+            copied = False
+            try:
+                root.clipboard_clear()
+                root.clipboard_append(state["out"])
+                root.update()
+                copied = True
+            except tk.TclError:
+                pass
+            if shutil.which("termux-clipboard-set"):
+                ok, _ = _sys_copy(state["out"])
+                copied = copied or ok
+            elif not copied:
+                copied, _ = _sys_copy(state["out"])
+            if copied:
+                btn_copy.config(text="Tersalin!", bg=OK)
+                status_var.set(f"Berhasil di-copy ({len(state['out'].encode('utf-8'))} B).")
+                if state["after_id"]:
+                    try:
+                        root.after_cancel(state["after_id"])
+                    except tk.TclError:
+                        pass
+                state["after_id"] = root.after(1500, reset_copy)
+            else:
+                status_var.set("Gagal copy otomatis — select teks hasil manual.")
 
-    tk.Button(btn_row, text="Obfuscate", width=1, command=do_obfuscate,
-        bg="#334155", fg=fg, activebackground="#475569", activeforeground=fg,
-        font=("TkDefaultFont", 9), relief="flat", padx=2, pady=7).grid(
-        row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 4))
-    tk.Button(btn_row, text="Paste & Obf", width=1, command=do_paste,
-        bg="#334155", fg=fg, activebackground="#475569", activeforeground=fg,
-        font=("TkDefaultFont", 9), relief="flat", padx=2, pady=7).grid(
-        row=0, column=1, sticky="ew", padx=3, pady=(0, 4))
-    btn_copy = tk.Button(btn_row, text="Copy Hasil", width=1, command=do_copy,
-        bg=accent, fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
-        font=("TkDefaultFont", 9, "bold"), relief="flat", padx=2, pady=7)
-    btn_copy.grid(row=0, column=2, sticky="ew", padx=(3, 0), pady=(0, 4))
-    tk.Button(btn_row, text="Buka .py", width=1, command=do_open_file,
-        bg="#1e293b", fg=fg, activebackground="#334155", activeforeground=fg,
-        font=("TkDefaultFont", 9), relief="flat", padx=2, pady=5).grid(
-        row=1, column=0, sticky="ew", padx=(0, 3))
-    tk.Button(btn_row, text="Simpan .py", width=1, command=do_save_file,
-        bg="#1e293b", fg=fg, activebackground="#334155", activeforeground=fg,
-        font=("TkDefaultFont", 9), relief="flat", padx=2, pady=5).grid(
-        row=1, column=1, sticky="ew", padx=3)
-    tk.Button(btn_row, text="Clear", width=1, command=do_clear,
-        bg="#1e293b", fg="#fca5a5", activebackground="#7f1d1d", activeforeground="#ffffff",
-        font=("TkDefaultFont", 9), relief="flat", padx=2, pady=5).grid(
-        row=1, column=2, sticky="ew", padx=(3, 0))
+        def do_open():
+            try:
+                path = filedialog.askopenfilename(title="Pilih file Python",
+                    filetypes=[("Python files", "*.py"), ("All files", "*.*")])
+                if not path:
+                    return
+                with open(path, "r", encoding="utf-8") as fh:
+                    content = fh.read()
+            except Exception as exc:
+                status_var.set(f"Gagal buka file: {exc}")
+                return
+            in_box.delete("1.0", "end")
+            in_box.insert("1.0", content)
+            do_obfuscate()
 
-    status_lbl = tk.Label(bottom, textvariable=status_var, bg=bg, fg=muted,
-        anchor="w", justify="left", wraplength=260)
-    status_lbl.grid(row=1, column=0, sticky="ew", pady=(5, 0))
-    bottom.bind("<Configure>",
-        lambda e: status_lbl.config(wraplength=max(160, e.width - 12)) if e.widget is bottom else None)
+        def do_save():
+            if not state["out"]:
+                status_var.set("Belum ada hasil untuk disimpan.")
+                return
+            try:
+                path = filedialog.asksaveasfilename(title="Simpan hasil obfuscate",
+                    defaultextension=".py", filetypes=[("Python files", "*.py"), ("All files", "*.*")])
+                if not path:
+                    return
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(state["out"])
+            except Exception as exc:
+                status_var.set(f"Gagal simpan file: {exc}")
+                return
+            status_var.set(f"Tersimpan ke {path}.")
 
-    if initial_src.strip():
-        in_box.insert("1.0", initial_src.strip("\n"))
-        do_obfuscate()
+        def do_clear():
+            clear_err()
+            in_box.delete("1.0", "end")
+            state["out"] = ""
+            state["src"] = ""
+            set_output("")
+            status_var.set("Dibersihkan.")
+
+        btn_row = tk.Frame(bottom, bg=BG)
+        btn_row.grid(row=0, column=0, sticky="ew")
+        for c in range(S["btn_cols"]):
+            btn_row.grid_columnconfigure(c, weight=1, uniform="btn")
+        buttons = [
+            ("Obfuscate", do_obfuscate, PANEL2, FG, "bold"),
+            ("Paste & Obf", do_paste, PANEL2, FG, "normal"),
+            ("Copy Hasil", do_copy, ACCENT, "#ffffff", "bold"),
+            ("Buka .py", do_open, PANEL, FG, "normal"),
+            ("Simpan .py", do_save, PANEL, FG, "normal"),
+            ("Clear", do_clear, PANEL, "#fca5a5", "normal"),
+        ]
+        for i, (txt, cmd, bgc, fgc, wt) in enumerate(buttons):
+            r = i // S["btn_cols"]; c = i % S["btn_cols"]
+            b = tk.Button(btn_row, text=txt, width=1, command=cmd, bg=bgc, fg=fgc,
+                          activebackground=BORDER, activeforeground=fgc,
+                          font=("TkDefaultFont", S["btn"], wt), relief="flat",
+                          padx=2, pady=S["btn_pady"])
+            b.grid(row=r, column=c, sticky="ew", padx=3, pady=3)
+            if txt == "Copy Hasil":
+                btn_copy = b
+
+        status_lbl = tk.Label(bottom, textvariable=status_var, bg=BG, fg=MUTED, anchor="w",
+                              justify="left", wraplength=260, font=("TkDefaultFont", S["small"]))
+        status_lbl.grid(row=1, column=0, sticky="ew", pady=(S["gap"], 0))
+        bottom.bind("<Configure>",
+                    lambda e: status_lbl.config(wraplength=max(160, e.width - 12)) if e.widget is bottom else None)
+
+        ui.update(in_box=in_box, out_box=out_box, set_output=set_output,
+                  do_obfuscate=do_obfuscate, btn_copy=btn_copy)
+
+        in_box.insert("1.0", state["src"])
+        if state["out"]:
+            set_output(state["out"])
+
+    def switch_mode():
+        try:
+            state["src"] = ui["in_box"].get("1.0", "end-1c")
+        except Exception:
+            pass
+        state["mode"] = "pc" if state["mode"] == "hp" else "hp"
+        build()
+        status_var.set(f"Mode diganti ke {'HP' if state['mode']=='hp' else 'PC'}.")
+
+    build()
+    if initial_src.strip() and not state["booted"]:
+        state["booted"] = True
+        ui["do_obfuscate"]()
     root.mainloop()
 
 
