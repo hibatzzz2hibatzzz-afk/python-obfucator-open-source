@@ -14,3 +14,4 @@ After decryption, the payload is decompressed using   zlib.decompress   to r
 The stub enforces strict Python version matching (e.g., hardcoded to   (3, 13)   in the snippet). If the execution environment does not match the expected   sys.version_info  , it instantly raises a   RuntimeError  , preventing cross-version analysis or decompilation attempts on mismatched interpreters.
 🔹 Zero External Dependencies
 The entire runtime stub operates exclusively using Python’s built-in standard libraries. This guarantees maximum compatibility, eliminates supply-chain risks from third-party packages, and ensures the obfuscated script can run anywhere Python is installed.
+Co-authored-by: Claude <noreply@anthropic.com>
